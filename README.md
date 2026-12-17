@@ -67,7 +67,7 @@ struct KiteApp: App {
 
 Add `DeliveryKitAPIURL` and `DeliveryKitPublicKey` as strings in the app's Info.plist using the values you copied. Use the public key, never the private signing key. The example shows a configuration error instead of crashing if the values are missing or the key cannot be decoded.
 
-`startAutomaticRefresh()` checks right away and then about once a day while the app runs. It re-checks a purchase license when it's 30 days old or within 7 days of expiring, and a trial once a day. If you'd rather schedule checks yourself, call `await licensing.refreshIfDue()` at launch and about once a day.
+`startAutomaticRefresh()` checks right away and then about once a day while the app runs. It re-checks a purchase license when it's 30 days old or within 7 days of expiring, and a trial once a day. While the buyer can still refund themselves (the offer's `refundDays`, counted from activation), it re-checks a purchase daily, so a refunded copy stops within about a day. If you'd rather schedule checks yourself, call `await licensing.refreshIfDue()` at launch and about once a day.
 
 ## 4. Show the right screen
 
@@ -141,6 +141,7 @@ The package's throwing calls use typed throws (`throws(DeliveryKitError)`):
 
 ```swift
 let offer = try await licensing.offer()          // trialDays, trialRequiresEmail, refundDays, purchaseURL
+// licensing.lastOffer keeps the latest answer, for wording screens offline.
 
 if offer.trialRequiresEmail {
     try await licensing.requestTrialCode(email: email)
@@ -166,7 +167,8 @@ This happens automatically. Here is what the package does:
 ## 8. Deactivate, renew, verify
 
 ```swift
-try await licensing.deactivate()                 // frees this Mac; the license is forgotten only after DeliveryKit confirms
+try await licensing.deactivate()                 // frees this Mac; the license is forgotten only after DeliveryKit confirms,
+                                                 // and status becomes .locked(.deactivated, nil) until it's activated again
 let renewal = try await licensing.renewal()      // nil for a one-time purchase; otherwise state, endsAt and a renewal URL
 let answer = try await licensing.verifyWithServer()   // read-only: valid, kind, expiresAt or reason
 ```
@@ -193,14 +195,26 @@ Use your Sparkle signing key to sign releases. Its public key (`SUPublicEDKey`) 
 
 The device ID is SHA-256(`appID|IOPlatformUUID`), stored in the Keychain the first time it's made. It survives a reinstall as long as the Keychain item remains, and the package never sends the raw hardware identifier. If the hardware UUID can't be read, a random ID is stored instead.
 
-**Migrating from a hand-written client:** if your app already shipped with a random ID in `UserDefaults`, pass it as `legacyDeviceID` so it moves into the Keychain. Existing licenses are tied to that ID, so changing it would make every buyer activate again.
+## Moving from a hand-written client
+
+If your app already shipped with its own client, pass what it stored so buyers keep their access with nothing to do. `legacyDeviceID` is the ID it used; existing licenses are tied to it, so changing it would make every buyer activate again. `legacyLicense` is the license and state it kept:
 
 ```swift
+let defaults = UserDefaults.standard
 LicenseConfiguration(apiURL: api, publicKey: key,
-                     legacyDeviceID: UserDefaults.standard.string(forKey: "DeliveryKitDevice"))
+    legacyDeviceID: defaults.string(forKey: "DeliveryKitDevice"),
+    legacyLicense: LegacyLicense(
+        token: defaults.string(forKey: "DeliveryKitLicense"),
+        lockReason: defaults.bool(forKey: "SubscriptionEnded") ? .subscriptionEnded : nil,
+        activatedAt: defaults.object(forKey: "ActivatedAt") as? Date))
 ```
 
-The package doesn't migrate an old license out of `UserDefaults`. Let the buyer activate again, or implement a migration with a custom `SecureStorage` that passes the original token through the package's verification.
+The manager imports it when it starts:
+
+- The license is imported only if it verifies for this app and that device ID, as any license from DeliveryKit is checked.
+- Nothing is sent to DeliveryKit: no device slot is used, no code is emailed and no license is reissued.
+- The same values are imported once. A license this build already has is replaced only by a newer one, so if the earlier build is opened again and activates or refreshes, the next launch picks that up.
+- Nothing is deleted from `UserDefaults`, so the earlier build still works if it's opened again. To keep it current, write the license back there when `status` changes.
 
 ## Keep the license to yourself
 

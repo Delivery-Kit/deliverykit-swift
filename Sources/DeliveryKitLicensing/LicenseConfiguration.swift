@@ -18,6 +18,9 @@ public struct LicenseConfiguration: Sendable {
     /// A device ID an earlier build of your app already used, to move into the Keychain instead of
     /// making a new one. Existing licenses are tied to it. See ``DeviceIdentity``.
     public var legacyDeviceID: String?
+    /// What an earlier build of your app saved with its own client, imported once so buyers keep their
+    /// access. Pass it with ``legacyDeviceID``. See ``LegacyLicense``.
+    public var legacyLicense: LegacyLicense?
     /// The session requests go through.
     public var session: URLSession
     /// How long to wait after a refresh that did not get an answer.
@@ -32,6 +35,7 @@ public struct LicenseConfiguration: Sendable {
         buildVersion: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
         deviceName: String? = DeviceIdentity.computerName(),
         legacyDeviceID: String? = nil,
+        legacyLicense: LegacyLicense? = nil,
         session: URLSession = .shared,
         retryPolicy: RetryPolicy = .default,
         refreshSchedule: RefreshSchedule = .default
@@ -42,6 +46,7 @@ public struct LicenseConfiguration: Sendable {
         self.buildVersion = buildVersion
         self.deviceName = deviceName
         self.legacyDeviceID = legacyDeviceID
+        self.legacyLicense = legacyLicense
         self.session = session
         self.retryPolicy = retryPolicy
         self.refreshSchedule = refreshSchedule

@@ -92,18 +92,30 @@ public struct RefreshSchedule: Sendable {
     public var expiryMargin: TimeInterval
     /// Ask about a trial again once its license is this old. 1 day by default.
     public var trialRefreshAge: TimeInterval
+    /// While the buyer can still refund themselves, re-check a purchase license once it is this old, so a
+    /// refunded copy stops within about a day. 20 hours by default, so an app that checks daily never skips a day.
+    /// The refund period is ``Offer/refundDays`` from the last ``LicenseManager/offer()``, counted from activation.
+    public var refundWindowRefreshAge: TimeInterval
 
-    public init(purchaseRefreshAge: TimeInterval = 30 * 86_400, expiryMargin: TimeInterval = 7 * 86_400, trialRefreshAge: TimeInterval = 86_400) {
+    public init(
+        purchaseRefreshAge: TimeInterval = 30 * 86_400,
+        expiryMargin: TimeInterval = 7 * 86_400,
+        trialRefreshAge: TimeInterval = 86_400,
+        refundWindowRefreshAge: TimeInterval = 20 * 3600
+    ) {
         self.purchaseRefreshAge = purchaseRefreshAge
         self.expiryMargin = expiryMargin
         self.trialRefreshAge = trialRefreshAge
+        self.refundWindowRefreshAge = refundWindowRefreshAge
     }
 
     public static let `default` = RefreshSchedule()
 
-    func isDue(_ license: License, now: Date) -> Bool {
+    /// - Parameter refundableUntil: When the buyer's refund period ends, if this copy is inside one.
+    func isDue(_ license: License, now: Date, refundableUntil: Date? = nil) -> Bool {
         let age = now.timeIntervalSince(license.issuedAt)
         if license.isTrial { return age >= trialRefreshAge }
+        if let refundableUntil, now < refundableUntil, age >= refundWindowRefreshAge { return true }
         return age >= purchaseRefreshAge || license.expiresAt.timeIntervalSince(now) < expiryMargin
     }
 }

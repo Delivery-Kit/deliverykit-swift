@@ -61,7 +61,7 @@ struct ReleaseRegressionTests {
         try await h.manager.deactivate()
         gate.release()
         #expect(await pending.value == .superseded)
-        #expect(h.manager.status == .unlicensed)
+        #expect(h.manager.status == .locked(.deactivated, nil))
         #expect(h.manager.license == nil)
     }
 

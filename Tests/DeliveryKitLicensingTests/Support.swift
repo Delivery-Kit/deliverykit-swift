@@ -196,9 +196,11 @@ struct Harness {
     init(
         storage: InMemoryStorage = InMemoryStorage([StorageKey.deviceID: Fixture.deviceID]),
         clock: TestClock = TestClock(Fixture.start),
-        retryPolicy: RetryPolicy = RetryPolicy(random: { _ in 1.0 })
+        retryPolicy: RetryPolicy = RetryPolicy(random: { _ in 1.0 }),
+        key: TestSigner = TestSigner(),
+        legacyLicense: LegacyLicense? = nil
     ) throws {
-        key = TestSigner()
+        self.key = key
         server = StubServer()
         self.storage = storage
         self.clock = clock
@@ -208,6 +210,7 @@ struct Harness {
                 publicKey: key.publicKeyBase64,
                 buildVersion: "48",
                 deviceName: "Test Mac",
+                legacyLicense: legacyLicense,
                 session: server.session,
                 retryPolicy: retryPolicy
             ),

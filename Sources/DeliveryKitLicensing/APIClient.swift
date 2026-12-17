@@ -10,6 +10,13 @@ public struct Offer: Sendable, Equatable {
     public let refundDays: Int?
     /// The product page to send people to, if one is published.
     public let purchaseURL: URL?
+
+    public init(trialDays: Int, trialRequiresEmail: Bool = false, refundDays: Int? = nil, purchaseURL: URL? = nil) {
+        self.trialDays = trialDays
+        self.trialRequiresEmail = trialRequiresEmail
+        self.refundDays = refundDays
+        self.purchaseURL = purchaseURL
+    }
 }
 
 /// Where the paid time behind a license stands, from `POST /activation/renewal`.
@@ -142,6 +149,26 @@ extension Offer {
         trialRequiresEmail = response["trial_requires_email"] as? Bool ?? false
         refundDays = response["refund_days"] as? Int
         purchaseURL = response.string("purchase_url").flatMap(URL.init(string:))
+    }
+
+    /// The offer as it is kept in storage: the same JSON `GET /offer` returns.
+    var stored: String {
+        var json: [String: Any] = ["trial_days": trialDays, "trial_requires_email": trialRequiresEmail]
+        if let refundDays { json["refund_days"] = refundDays }
+        if let purchaseURL { json["purchase_url"] = purchaseURL.absoluteString }
+        let data = (try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    init?(stored: String) {
+        guard let json = (try? JSONSerialization.jsonObject(with: Data(stored.utf8))) as? [String: Any],
+              let days = json["trial_days"] as? Int else { return nil }
+        self.init(
+            trialDays: days,
+            trialRequiresEmail: json["trial_requires_email"] as? Bool ?? false,
+            refundDays: json["refund_days"] as? Int,
+            purchaseURL: (json["purchase_url"] as? String).flatMap(URL.init(string:))
+        )
     }
 }
 

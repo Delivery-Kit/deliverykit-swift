@@ -158,7 +158,7 @@ struct FlowTests {
 
         h.server.respond { _ in .ok(#"{"status":"deactivated"}"#) }
         try await h.manager.deactivate()
-        #expect(h.manager.status == .unlicensed)
+        #expect(h.manager.status == .locked(.deactivated, nil))
         #expect(h.storage.read(StorageKey.deviceID) == Fixture.deviceID)
         #expect(h.server.requests.last?.path == "activation/deactivate")
     }

@@ -109,6 +109,7 @@ public final class LicenseManager: ObservableObject {
             legacyDeviceID: configuration.legacyDeviceID,
             hardwareUUID: hardwareUUID
         )
+        if let legacy = configuration.legacyLicense { importLegacy(legacy) }
         evaluate()
     }
 
@@ -123,6 +124,23 @@ public final class LicenseManager: ObservableObject {
     /// or the license's issue time, so setting the clock back gains nothing.
     public var trustedNow: Date {
         trustedClock.now(issuedAt: license?.issuedAt)
+    }
+
+    /// The offer DeliveryKit last described in ``offer()``, kept so the app can word its screens offline.
+    /// Nil until it has answered once.
+    public var lastOffer: Offer? {
+        storage.read(StorageKey.offer).flatMap(Offer.init(stored:))
+    }
+
+    /// When this Mac first went from a trial (or nothing) to a purchase license.
+    public var activatedAt: Date? {
+        storage.read(StorageKey.activatedAt).flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:))
+    }
+
+    /// The end of the buyer's refund period, counted from ``activatedAt`` with a day's margin, if the seller set one.
+    var refundableUntil: Date? {
+        guard let days = lastOffer?.refundDays, let activatedAt else { return nil }
+        return activatedAt.addingTimeInterval(Double(days + 1) * 86_400)
     }
 
     /// Recomputes ``status`` from storage with no network call, and returns it.
@@ -167,7 +185,8 @@ public final class LicenseManager: ObservableObject {
     }
 
     /// Frees this Mac so the purchase can be activated on another. The license is forgotten only after
-    /// DeliveryKit confirms, or the device slot would stay taken. The device ID is kept: it belongs to the Mac.
+    /// DeliveryKit confirms, or the device slot would stay taken. Afterwards ``status`` is `.locked(.deactivated, nil)`,
+    /// as when DeliveryKit reports the deactivation, until the buyer activates again. The device ID is kept: it belongs to the Mac.
     public func deactivate() async throws(DeliveryKitError) {
         guard let deactivated = license else { throw .noLicense }
         let response = try await api.post("activation/deactivate", ["license": deactivated.token])
@@ -177,7 +196,8 @@ public final class LicenseManager: ObservableObject {
         guard license?.claims.activationID == deactivated.claims.activationID else { return }
         licenseRevision &+= 1
         storage.delete(StorageKey.license)
-        storage.delete(StorageKey.lockReason)
+        // The same state DeliveryKit's own `deactivated` answer leaves: not a fresh copy, so no new trial screens.
+        storage.write(RejectionReason.deactivated.rawValue, for: StorageKey.lockReason)
         clearBackoff()
         evaluate()
     }
@@ -219,6 +239,7 @@ public final class LicenseManager: ObservableObject {
         let response = try await api.get("offer")
         guard response.status == 200 else { throw response.error }
         guard let offer = Offer(response) else { throw .unexpectedResponse(status: response.status) }
+        storage.write(offer.stored, for: StorageKey.offer)
         return offer
     }
 
@@ -313,7 +334,7 @@ public final class LicenseManager: ObservableObject {
             // A finished trial stays finished; only a subscription that ended is worth asking about again.
             if let lock, lock != .subscriptionEnded { return .locked(lock) }
             if let notBefore = nextRefreshAttempt, now < notBefore { return .deferred(until: notBefore, error: nil) }
-            if lock == nil, !configuration.refreshSchedule.isDue(license, now: now) { return .notDue }
+            if lock == nil, !configuration.refreshSchedule.isDue(license, now: now, refundableUntil: refundableUntil) { return .notDue }
         }
 
         let revision = licenseRevision
@@ -363,6 +384,9 @@ public final class LicenseManager: ObservableObject {
         else { throw .invalidLicense }
         // A trial response must not discard a renewable purchase or a purchase just activated.
         if fresh.isTrial, let current = license, !current.isTrial { return current }
+        if !fresh.isTrial, license?.isTrial ?? true {
+            storage.write(String(trustedNow.timeIntervalSince1970), for: StorageKey.activatedAt)
+        }
         licenseRevision &+= 1
         storage.write(token, for: StorageKey.license)
         storage.delete(StorageKey.lockReason)
@@ -407,6 +431,43 @@ public final class LicenseManager: ObservableObject {
             break
         }
         evaluate()
+    }
+
+    /// Takes over what an earlier build stored. See ``LegacyLicense`` for the rules: verified, offline,
+    /// once per distinct set of values, and never replacing a newer license.
+    private func importLegacy(_ legacy: LegacyLicense) {
+        let fingerprint = DeviceIdentity.sha256Hex([
+            legacy.token ?? "", legacy.lockReason?.rawValue ?? "",
+            legacy.activatedAt.map { String($0.timeIntervalSince1970) } ?? "", legacy.offer?.stored ?? "",
+        ].joined(separator: "\n"))
+        guard storage.read(StorageKey.legacyImported) != fingerprint else { return }
+        if let offer = legacy.offer, storage.read(StorageKey.offer) == nil {
+            storage.write(offer.stored, for: StorageKey.offer)
+        }
+        if let activatedAt = legacy.activatedAt, storage.read(StorageKey.activatedAt) == nil {
+            storage.write(String(activatedAt.timeIntervalSince1970), for: StorageKey.activatedAt)
+        }
+        let current = license
+        if let imported = legacy.token.flatMap({ verifier.verify($0, appID: configuration.appID, deviceID: deviceID) }) {
+            // The same license or a newer one: the earlier build's view of it is the latest.
+            if current == nil || imported.issuedAt >= current!.issuedAt {
+                if imported.token != current?.token {
+                    storage.write(imported.token, for: StorageKey.license)
+                    clearBackoff()
+                }
+                // Only the reasons the manager itself keeps alongside a license of that kind.
+                let kept = imported.isTrial ? RejectionReason.trialEnded : .subscriptionEnded
+                if legacy.lockReason == kept {
+                    storage.write(kept.rawValue, for: StorageKey.lockReason)
+                } else {
+                    storage.delete(StorageKey.lockReason)
+                }
+            }
+        } else if current == nil, let reason = legacy.lockReason, storage.read(StorageKey.lockReason) == nil {
+            // Refunded, deactivated or trial over with no license kept: still locked.
+            storage.write(reason.rawValue, for: StorageKey.lockReason)
+        }
+        storage.write(fingerprint, for: StorageKey.legacyImported)
     }
 
     private func clearBackoff() {

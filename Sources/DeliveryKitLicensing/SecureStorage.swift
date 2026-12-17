@@ -86,4 +86,7 @@ enum StorageKey {
     static let lockReason = "lockReason"
     static let refreshFailures = "refreshFailures"
     static let refreshNotBefore = "refreshNotBefore"
+    static let offer = "offer"
+    static let activatedAt = "activatedAt"
+    static let legacyImported = "legacyImported"
 }
