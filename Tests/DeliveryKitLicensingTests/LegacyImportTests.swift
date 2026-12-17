@@ -9,7 +9,7 @@ struct LegacyImportTests {
     let key = TestSigner()
     let offer = Offer(trialDays: 14, trialRequiresEmail: true, refundDays: 14, purchaseURL: URL(string: "https://deliverykit.app/w/s/products/kite"))
 
-    func token(typ: String = "license", deviceID: String = Fixture.deviceID, issued: TimeInterval = -day, days: Double = 45) -> String {
+    func token(typ: String = "license", deviceID: String = Fixture.deviceID, issued: TimeInterval = -Fixture.day, days: Double = 45) -> String {
         let iat = Fixture.start + issued
         return key.license(typ: typ, deviceID: deviceID, iat: iat, exp: iat + days * day)
     }
