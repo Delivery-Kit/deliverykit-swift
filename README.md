@@ -12,7 +12,9 @@ A buyer types the email they paid with, gets a six-digit code, and your app rece
 
 ## 1. Turn on activation in DeliveryKit
 
-Create a file in DeliveryKit, choose **Mac app**, upload your disk image, and include the file in a product. On the file, turn on **Require activation** and set **Devices per purchase**. The file's settings then show the **API address** and the **public key**. You need both.
+1. In [Files → Create file](https://deliverykit.app/dashboard/files/create), choose **Upload** and select your signed Mac app archive. Turn on **Publish Sparkle updates**, enter the build number and EdDSA signature, and save. See [how to sign and publish the first build](https://deliverykit.app/guides/sparkle-updates-for-mac-apps#1-turn-on-the-update-feed).
+2. Open **Licensing**, turn on **Require activation**, optionally set **Devices per purchase**, and save. In [Products](https://deliverykit.app/dashboard/products), attach this file to the product you sell.
+3. Under **Licensing → Developer reference**, expand **License API URL, calls and public key**. Copy the **License API URL** and **License public key (Ed25519)** for step 3 below. This key verifies licenses; it is separate from Sparkle’s update signing key.
 
 ## 2. Add the package
 
