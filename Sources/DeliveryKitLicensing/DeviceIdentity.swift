@@ -21,11 +21,12 @@ public enum DeviceIdentity {
         legacyDeviceID: String? = nil,
         hardwareUUID: () -> String? = DeviceIdentity.hardwareUUID
     ) -> String {
-        if let saved = storage.read(StorageKey.deviceID), !saved.isEmpty { return saved }
+        let saved = Result { try storage.readChecked(StorageKey.deviceID) }
+        if let id = try? saved.get(), !id.isEmpty { return id }
         let made = legacyDeviceID.flatMap { $0.count >= 8 && $0.count <= 128 ? $0 : nil }
             ?? hardwareUUID().map { sha256Hex("\(appID)|\($0)") }
             ?? UUID().uuidString
-        storage.write(made, for: StorageKey.deviceID)
+        if case .success = saved { storage.write(made, for: StorageKey.deviceID) }
         return made
     }
 

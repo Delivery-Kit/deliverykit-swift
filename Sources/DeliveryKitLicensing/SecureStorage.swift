@@ -5,8 +5,14 @@ import Security
 /// ``InMemoryStorage`` in tests and SwiftUI previews.
 public protocol SecureStorage: Sendable {
     func read(_ account: String) -> String?
+    /// Returns nil only for a missing item. Throw if storage is inaccessible.
+    func readChecked(_ account: String) throws -> String?
     func write(_ value: String, for account: String)
     func delete(_ account: String)
+}
+
+public extension SecureStorage {
+    func readChecked(_ account: String) throws -> String? { read(account) }
 }
 
 /// Generic-password items in the login Keychain, one per account, under one service name.
@@ -30,12 +36,19 @@ public struct KeychainStorage: SecureStorage {
     }
 
     public func read(_ account: String) -> String? {
+        try? readChecked(account)
+    }
+
+    public func readChecked(_ account: String) throws -> String? {
         var query = query(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = item as? Data else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
         return String(data: data, encoding: .utf8)
     }
 

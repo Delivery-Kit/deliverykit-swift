@@ -18,9 +18,15 @@ public struct SystemClock: LicenseClock {
 /// moment it signed. Only a fresh license from DeliveryKit moves the floor back, to its `iat`,
 /// so a Mac whose clock once ran far ahead is not locked out for good. Deleting the stored
 /// floor gains nothing either, because `iat` is inside the signed license.
-struct TrustedClock: Sendable {
+@MainActor final class TrustedClock {
     let clock: LicenseClock
     let storage: SecureStorage
+    private var observed: TimeInterval = 0
+
+    init(clock: LicenseClock, storage: SecureStorage) {
+        self.clock = clock
+        self.storage = storage
+    }
     /// The floor is only rewritten when it moves by more than this, to keep Keychain writes rare.
     var writeGranularity: TimeInterval = 60
 
@@ -29,9 +35,11 @@ struct TrustedClock: Sendable {
     }
 
     func now(issuedAt: Date?) -> Date {
-        let seen = storage.read(StorageKey.lastSeen).flatMap(TimeInterval.init) ?? 0
-        let now = max(clock.now().timeIntervalSince1970, seen, issuedAt?.timeIntervalSince1970 ?? 0)
-        if now > seen + writeGranularity {
+        let floor = Result { try storage.readChecked(StorageKey.lastSeen) }
+        let seen = (try? floor.get()).flatMap(TimeInterval.init) ?? 0
+        let now = max(clock.now().timeIntervalSince1970, seen, observed, issuedAt?.timeIntervalSince1970 ?? 0)
+        observed = now
+        if case .success = floor, now > seen + writeGranularity {
             storage.write(String(now), for: StorageKey.lastSeen)
         }
         return Date(timeIntervalSince1970: now)
@@ -39,6 +47,7 @@ struct TrustedClock: Sendable {
 
     /// A license DeliveryKit just issued: its `iat` is the server's clock, so it becomes the floor.
     func reset(to issuedAt: Date) {
+        observed = issuedAt.timeIntervalSince1970
         storage.write(String(issuedAt.timeIntervalSince1970), for: StorageKey.lastSeen)
     }
 }

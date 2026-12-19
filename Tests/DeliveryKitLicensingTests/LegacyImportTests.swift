@@ -69,6 +69,65 @@ struct LegacyImportTests {
         #expect(storage.read(StorageKey.license) == newer.token)
     }
 
+    @Test func rollbackTerminationClearsThePurchaseAndBackoffAcrossRestarts() throws {
+        for reason in [RejectionReason.deactivated, .notActivated, .purchaseNoLongerValid] {
+            let h = try Harness(key: key, legacyLicense: LegacyLicense(token: token()))
+            h.storage.write("2", for: StorageKey.refreshFailures)
+            h.storage.write("123", for: StorageKey.refreshNotBefore)
+            for _ in 0..<2 {
+                let restarted = try Harness(storage: h.storage, key: key, legacyLicense: LegacyLicense(lockReason: reason))
+                #expect(restarted.manager.status == .locked(reason, nil))
+                #expect(restarted.manager.nextRefreshAttempt == nil)
+                #expect(h.storage.read(StorageKey.refreshFailures) == nil)
+                #expect(h.storage.read(StorageKey.license) == nil)
+            }
+        }
+    }
+
+    @Test func deniedReadsUseOnlyVerifiedSnapshotsUntilStorageReturns() throws {
+        struct Storage: SecureStorage {
+            let items = InMemoryStorage(["denied": "yes"])
+            func readChecked(_ account: String) throws -> String? {
+                if let denied = items.read("denied"), denied == "yes" || denied == account { throw DeliveryKitError.unavailable }
+                return items.read(account)
+            }
+            func read(_ account: String) -> String? { try? readChecked(account) }
+            func write(_ value: String, for account: String) { items.write(value, for: account) }
+            func delete(_ account: String) { items.delete(account) }
+        }
+        let storage = Storage()
+        let clock = TestClock(Fixture.start)
+        func launch(_ legacy: LegacyLicense) throws -> LicenseManager {
+            try LicenseManager(configuration: LicenseConfiguration(apiURL: Fixture.apiURL, publicKey: key.publicKeyBase64,
+                legacyDeviceID: Fixture.deviceID, legacyLicense: legacy), storage: storage, clock: clock)
+        }
+        let paid = LegacyLicense(token: token())
+        #expect(try launch(LegacyLicense(token: token(deviceID: "another-mac"))).status == .unlicensed)
+        #expect(try !launch(LegacyLicense(token: token(), lockReason: .subscriptionEnded)).status.isActive)
+        let manager = try launch(paid)
+        #expect(manager.status.isActive && !manager.storageAvailable)
+        #expect(storage.items.read(StorageKey.deviceID) == nil)
+        #expect(storage.items.read(StorageKey.legacyImported) == nil)
+        storage.delete("denied")
+        #expect(manager.evaluate().isActive && manager.storageAvailable)
+        #expect(storage.read(StorageKey.license) == paid.token)
+        storage.write("yes", for: "denied")
+        clock.advance(50 * day)
+        #expect(!manager.evaluate().isActive)
+        clock.set(Fixture.start)
+        #expect(!manager.evaluate().isActive)
+        storage.delete("denied")
+        storage.delete(StorageKey.license)
+        #expect(manager.evaluate() == .unlicensed)
+        storage.write("yes", for: "denied")
+        #expect(manager.evaluate() == .unlicensed)
+        storage.write(StorageKey.lockReason, for: "denied")
+        #expect(try launch(paid).status == .unlicensed)
+        storage.write(StorageKey.license, for: "denied")
+        storage.write(RejectionReason.deactivated.rawValue, for: StorageKey.lockReason)
+        #expect(try launch(paid).status == .locked(.deactivated, nil))
+    }
+
     @Test func rechecksDailyDuringTheRefundPeriod() async throws {
         let h = try Harness(key: key, legacyLicense: LegacyLicense(token: token(issued: 0), activatedAt: Fixture.start, offer: offer))
         let fresh = h.licenseJSON(days: 45)

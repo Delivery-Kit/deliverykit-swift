@@ -214,7 +214,10 @@ The manager imports it when it starts:
 - The license is imported only if it verifies for this app and that device ID, as any license from DeliveryKit is checked.
 - Nothing is sent to DeliveryKit: no device slot is used, no code is emailed and no license is reissued.
 - The same values are imported once. A license this build already has is replaced only by a newer one, so if the earlier build is opened again and activates or refreshes, the next launch picks that up.
+- A changed record with no token and a `notActivated`, `deactivated` or `purchaseNoLongerValid` lock clears the stored license and refresh backoff. A missing token alone does not.
 - Nothing is deleted from `UserDefaults`, so the earlier build still works if it's opened again. To keep it current, write the license back there when `status` changes.
+
+If the Keychain can't be read, `storageAvailable` is false. At launch the manager can still verify the legacy token against the app and device. Later it uses the last evaluated status and continues checking expiration. Leave your mirror alone until `evaluate()` can read storage again. Custom storage implementations can throw from `readChecked(_:)` to distinguish inaccessible items from missing ones.
 
 ## Keep the license to yourself
 

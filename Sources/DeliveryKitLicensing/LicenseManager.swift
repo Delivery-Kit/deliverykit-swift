@@ -73,7 +73,10 @@ public final class LicenseManager: ObservableObject {
 
     public let configuration: LicenseConfiguration
     /// The stable ID DeliveryKit knows this Mac by. See ``DeviceIdentity``.
-    public let deviceID: String
+    public private(set) var deviceID: String
+    /// False while the last evaluation had to rely on a read-only snapshot.
+    public private(set) var storageAvailable = false
+    private var initialReadPending = true
 
     private let verifier: LicenseVerifier
     private let storage: SecureStorage
@@ -109,7 +112,6 @@ public final class LicenseManager: ObservableObject {
             legacyDeviceID: configuration.legacyDeviceID,
             hardwareUUID: hardwareUUID
         )
-        if let legacy = configuration.legacyLicense { importLegacy(legacy) }
         evaluate()
     }
 
@@ -123,7 +125,7 @@ public final class LicenseManager: ObservableObject {
     /// "Now", as far as licensing is concerned: never earlier than a time this copy has already seen
     /// or the license's issue time, so setting the clock back gains nothing.
     public var trustedNow: Date {
-        trustedClock.now(issuedAt: license?.issuedAt)
+        trustedClock.now(issuedAt: (storageAvailable ? license : status.license)?.issuedAt)
     }
 
     /// The offer DeliveryKit last described in ``offer()``, kept so the app can word its screens offline.
@@ -146,10 +148,46 @@ public final class LicenseManager: ObservableObject {
     /// Recomputes ``status`` from storage with no network call, and returns it.
     @discardableResult
     public func evaluate() -> LicenseStatus {
-        let license = license
+        var license: License?
+        var lock: RejectionReason?
+        do {
+            if initialReadPending {
+                if let saved = try storage.readChecked(StorageKey.deviceID), !saved.isEmpty {
+                    deviceID = saved
+                } else {
+                    storage.write(deviceID, for: StorageKey.deviceID)
+                }
+                if let legacy = configuration.legacyLicense { try importLegacy(legacy) }
+            }
+            license = try storage.readChecked(StorageKey.license).flatMap {
+                verifier.verify($0, appID: configuration.appID, deviceID: deviceID)
+            }
+            lock = try storage.readChecked(StorageKey.lockReason).map(RejectionReason.init(rawValue:))
+            initialReadPending = false
+            storageAvailable = true
+        } catch {
+            storageAvailable = false
+            if initialReadPending, let legacy = configuration.legacyLicense {
+                license = legacy.token.flatMap { verifier.verify($0, appID: configuration.appID, deviceID: deviceID) }
+                lock = legacy.lockReason
+            } else {
+                license = status.license
+                if case .locked(let reason, _) = status { lock = reason }
+            }
+            // Keychain access can fail for one item only. A readable rejection or a
+            // confirmed deletion must still take precedence over a stale snapshot.
+            if let reason = storage.read(StorageKey.lockReason) {
+                lock = RejectionReason(rawValue: reason)
+            }
+            if let lock, lock != .subscriptionEnded && lock != .trialEnded {
+                license = nil
+            } else if case .success(let token) = Result(catching: { try storage.readChecked(StorageKey.license) }) {
+                license = token.flatMap { verifier.verify($0, appID: configuration.appID, deviceID: deviceID) }
+            }
+        }
         let next: LicenseStatus
-        if let reason = storage.read(StorageKey.lockReason) {
-            next = .locked(RejectionReason(rawValue: reason), license)
+        if let lock {
+            next = .locked(lock, license)
         } else if let license {
             if license.expiresAt <= trustedClock.now(issuedAt: license.issuedAt) {
                 next = .expired(license)
@@ -435,19 +473,22 @@ public final class LicenseManager: ObservableObject {
 
     /// Takes over what an earlier build stored. See ``LegacyLicense`` for the rules: verified, offline,
     /// once per distinct set of values, and never replacing a newer license.
-    private func importLegacy(_ legacy: LegacyLicense) {
+    private func importLegacy(_ legacy: LegacyLicense) throws {
         let fingerprint = DeviceIdentity.sha256Hex([
             legacy.token ?? "", legacy.lockReason?.rawValue ?? "",
             legacy.activatedAt.map { String($0.timeIntervalSince1970) } ?? "", legacy.offer?.stored ?? "",
         ].joined(separator: "\n"))
-        guard storage.read(StorageKey.legacyImported) != fingerprint else { return }
+        let current = try storage.readChecked(StorageKey.license).flatMap {
+            verifier.verify($0, appID: configuration.appID, deviceID: deviceID)
+        }
+        let existingLock = try storage.readChecked(StorageKey.lockReason)
+        guard try storage.readChecked(StorageKey.legacyImported) != fingerprint else { return }
         if let offer = legacy.offer, storage.read(StorageKey.offer) == nil {
             storage.write(offer.stored, for: StorageKey.offer)
         }
         if let activatedAt = legacy.activatedAt, storage.read(StorageKey.activatedAt) == nil {
             storage.write(String(activatedAt.timeIntervalSince1970), for: StorageKey.activatedAt)
         }
-        let current = license
         if let imported = legacy.token.flatMap({ verifier.verify($0, appID: configuration.appID, deviceID: deviceID) }) {
             // The same license or a newer one: the earlier build's view of it is the latest.
             if current == nil || imported.issuedAt >= current!.issuedAt {
@@ -463,7 +504,12 @@ public final class LicenseManager: ObservableObject {
                     storage.delete(StorageKey.lockReason)
                 }
             }
-        } else if current == nil, let reason = legacy.lockReason, storage.read(StorageKey.lockReason) == nil {
+        } else if legacy.token == nil, let reason = legacy.lockReason,
+                  [.notActivated, .deactivated, .purchaseNoLongerValid].contains(reason) {
+            storage.delete(StorageKey.license)
+            clearBackoff()
+            storage.write(reason.rawValue, for: StorageKey.lockReason)
+        } else if current == nil, let reason = legacy.lockReason, existingLock == nil {
             // Refunded, deactivated or trial over with no license kept: still locked.
             storage.write(reason.rawValue, for: StorageKey.lockReason)
         }
